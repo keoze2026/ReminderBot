@@ -434,10 +434,27 @@ async function main(): Promise<void> {
   // ── Constant reminders: post fixed messages Mon–Fri at their stated time ────
   const constantTimers: NodeJS.Timeout[] = [];
   const scheduleConstant = (cr: ConstantReminder): void => {
-    const target = nextWeekday(new Date(), cr.hour24, cr.minute, config.timezone);
+    const now = new Date();
+    // Find the next weekday occurrence whose FIRE moment (target − lead) is still
+    // in the future. Skipping past occurrences whose fire time has already
+    // passed (e.g. starting inside the 1-minute lead window, or re-arming right
+    // after a fire) is what prevents an immediate-refire loop.
+    let target: Date | null = null;
+    let fireAt = 0;
+    let probe = now;
+    for (let i = 0; i < 8; i++) {
+      const t = nextWeekday(probe, cr.hour24, cr.minute, config.timezone);
+      if (!t) break;
+      const f = t.getTime() - config.reminderLeadMs;
+      if (f > now.getTime()) {
+        target = t;
+        fireAt = f;
+        break;
+      }
+      probe = new Date(t.getTime() + 60_000); // step past this occurrence, try the next
+    }
     if (!target) return;
-    // Fire one minute (REMINDER_LEAD_MIN) before the stated time, like the rest.
-    const fireAt = target.getTime() - config.reminderLeadMs;
+
     const timer = setTimeout(() => {
       for (const chatId of config.groups) {
         bot.api
@@ -446,7 +463,7 @@ async function main(): Promise<void> {
           .catch((e) => log.error(`Failed to send constant reminder "${cr.text}" to ${chatId}`, e));
       }
       scheduleConstant(cr); // re-arm for the next weekday
-    }, Math.max(0, fireAt - Date.now()));
+    }, fireAt - Date.now());
     constantTimers.push(timer);
     log.info(
       `CONSTANT scheduled "${cr.text}" — fires ${new Date(fireAt).toISOString()} ` +
