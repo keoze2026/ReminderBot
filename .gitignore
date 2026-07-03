@@ -1,0 +1,7 @@
+node_modules/
+dist/
+
+# Secrets — never commit the real values.
+.env
+*.local
+DEPLOY.md

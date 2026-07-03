@@ -1,0 +1,27 @@
+# systemd unit for running the bot 24/7 on a Linux VPS.
+#
+#   sudo cp deploy/reminderbot.service /etc/systemd/system/
+#   # edit WorkingDirectory / ExecStart / User below to match your server
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now reminderbot     # start now + on every boot
+#   sudo journalctl -u reminderbot -f           # follow the logs
+#
+# Restart=always makes systemd bring the bot back if it ever exits.
+
+[Unit]
+Description=Pause Reminder Telegram Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nodeapp
+WorkingDirectory=/opt/reminderbot
+ExecStart=/usr/bin/node dist/index.js
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+# The .env file is read from WorkingDirectory.
+
+[Install]
+WantedBy=multi-user.target
