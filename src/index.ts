@@ -39,6 +39,8 @@ interface Config {
   /** Global, case-insensitive — matches every identifier token in a message. */
   idRegex: RegExp;
   reminderTemplate: string;
+  /** Fixed messages posted automatically Mon–Fri at the time each one states. */
+  constantReminders: string[];
 }
 
 const DEFAULT_ID_PATTERN = '(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*\\d)[A-Za-z0-9]+|\\d{3,6}';
@@ -94,6 +96,10 @@ export function loadConfig(): Config {
     pauseKeywords: keywords('PAUSE_KEYWORDS', 'pause'),
     idRegex,
     reminderTemplate: optional('REMINDER_TEMPLATE', 'Pause {id} - {time}'),
+    constantReminders: optional('CONSTANT_REMINDERS', '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
   };
 
   if (config.pauseKeywords.length === 0) {
@@ -293,6 +299,13 @@ function to24(hour12: number, ampm: 'AM' | 'PM'): number {
   return ampm === 'PM' ? h + 12 : h;
 }
 
+/** Written hour + am/pm → 24h hour, defaulting to PM when am/pm is unstated. */
+function hour24Of(hour: number, ampm: 'AM' | 'PM' | null): number {
+  if (ampm) return to24(hour, ampm);
+  if (hour >= 1 && hour <= 12) return to24(hour, 'PM');
+  return hour; // 0 or 13-23, already 24h
+}
+
 interface Resolved {
   fireAt: Date; // target minus the lead
   targetAt: Date; // the stated pause time
@@ -308,10 +321,7 @@ interface Resolved {
 export function resolve(pause: Pause, now: Date, config: Config): Resolved | null {
   const { y, mo, d } = ymdInTz(now, config.timezone);
 
-  let hour24: number;
-  if (pause.ampm) hour24 = to24(pause.hour, pause.ampm);
-  else if (pause.hour >= 1 && pause.hour <= 12) hour24 = to24(pause.hour, 'PM'); // default PM
-  else hour24 = pause.hour; // 0 or 13-23, already 24h
+  const hour24 = hour24Of(pause.hour, pause.ampm);
   if (hour24 < 0 || hour24 > 23) return null;
 
   const targetAt = wallTimeToDate(y, mo, d, hour24, pause.minute, config.timezone);
@@ -326,6 +336,43 @@ export function displayTime(hour24: number, minute: number, tzLabel: string): st
   if (h12 === 0) h12 = 12;
   const ampm = hour24 < 12 ? 'AM' : 'PM';
   return `${h12}:${String(minute).padStart(2, '0')} ${ampm} ${tzLabel}`;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Constant reminders — fixed messages posted automatically Mon–Fri.
+// ─────────────────────────────────────────────────────────────────────────────
+
+interface ConstantReminder {
+  text: string; // the literal message to post
+  hour24: number; // time of day, from the message's own text
+  minute: number;
+}
+
+/** Parse a constant-reminder line, pulling the send-time out of its own text. */
+export function buildConstantReminder(text: string): ConstantReminder | null {
+  const times = findTimes(text.replace(/\s+/g, ' ').trim());
+  if (times.length === 0) return null;
+  const t = times[0];
+  return { text: text.trim(), hour24: hour24Of(t.hour, t.ampm), minute: t.minute };
+}
+
+/** The next Mon–Fri occurrence of a wall time, strictly after `now`. */
+export function nextWeekday(
+  now: Date,
+  hour24: number,
+  minute: number,
+  timeZone: string,
+): Date | null {
+  const { y, mo, d } = ymdInTz(now, timeZone);
+  for (let off = 0; off <= 7; off++) {
+    // Noon-UTC anchor normalises month/DST edges when stepping day-by-day.
+    const day = ymdInTz(new Date(Date.UTC(y, mo - 1, d + off, 12)), timeZone);
+    const target = wallTimeToDate(day.y, day.mo, day.d, hour24, minute, timeZone);
+    if (target.getTime() <= now.getTime()) continue;
+    const weekday = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(target);
+    if (weekday !== 'Sat' && weekday !== 'Sun') return target;
+  }
+  return null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -384,6 +431,41 @@ async function main(): Promise<void> {
     );
   };
 
+  // ── Constant reminders: post fixed messages Mon–Fri at their stated time ────
+  const constantTimers: NodeJS.Timeout[] = [];
+  const scheduleConstant = (cr: ConstantReminder): void => {
+    const target = nextWeekday(new Date(), cr.hour24, cr.minute, config.timezone);
+    if (!target) return;
+    // Fire one minute (REMINDER_LEAD_MIN) before the stated time, like the rest.
+    const fireAt = target.getTime() - config.reminderLeadMs;
+    const timer = setTimeout(() => {
+      for (const chatId of config.groups) {
+        bot.api
+          .sendMessage(chatId, cr.text)
+          .then(() => log.info(`CONSTANT ${chatId} | "${cr.text}"`))
+          .catch((e) => log.error(`Failed to send constant reminder "${cr.text}" to ${chatId}`, e));
+      }
+      scheduleConstant(cr); // re-arm for the next weekday
+    }, Math.max(0, fireAt - Date.now()));
+    constantTimers.push(timer);
+    log.info(
+      `CONSTANT scheduled "${cr.text}" — fires ${new Date(fireAt).toISOString()} ` +
+        `(pause ${target.toISOString()})`,
+    );
+  };
+
+  if (config.constantReminders.length > 0) {
+    if (config.groups.length === 0) {
+      log.warn('CONSTANT_REMINDERS set but TELEGRAM_GROUPS is empty — nowhere to post them.');
+    } else {
+      for (const raw of config.constantReminders) {
+        const cr = buildConstantReminder(raw);
+        if (cr) scheduleConstant(cr);
+        else log.warn(`Constant reminder has no recognisable time, skipped: "${raw}"`);
+      }
+    }
+  }
+
   const handleMessage = (m: Message, chat: Chat): void => {
     try {
       if (!inScope(chat)) return;
@@ -418,6 +500,7 @@ async function main(): Promise<void> {
     log.info(`Received ${signal}, shutting down...`);
     for (const { timer } of scheduled.values()) clearTimeout(timer);
     scheduled.clear();
+    for (const timer of constantTimers) clearTimeout(timer);
     try {
       await bot.stop();
     } catch (e) {

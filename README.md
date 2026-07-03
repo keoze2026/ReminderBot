@@ -89,6 +89,23 @@ Key knobs:
 | `PAUSE_KEYWORDS` | Words that mark a message as a pause request. |
 | `ID_PATTERN` | Regex for the identifier tokens (`Q15`, `C4v`, `1768`, …). |
 | `REMINDER_TEMPLATE` | Output format. `{id}` and `{time}` are substituted. |
+| `CONSTANT_REMINDERS` | Comma-separated fixed messages posted Mon–Fri (see below). |
+
+### Constant reminders
+
+Beyond the request-driven reminders, the bot can post a fixed set of messages on
+its own, **every Monday–Friday**, **one minute before** the time stated inside
+each message (same `REMINDER_LEAD_MIN` lead as the rest), to every group in
+`TELEGRAM_GROUPS`. Set them comma-separated in `.env`:
+
+```ini
+CONSTANT_REMINDERS=Q15 Pause Time - 3:45 PM EST, C4V Pause Time - 4:29 PM EST
+```
+
+Each entry is sent **verbatim** (`Q15 …` fires 3:44 PM for a 3:45 pause, `C4V …`
+fires 4:28 PM for 4:29). Times follow the same rules as everything else (PM
+default, IANA zone from `TIMEZONE`). Weekends are skipped; leave the value empty
+to disable. `TELEGRAM_GROUPS` must be set — that's where they're posted.
 
 ## Notes
 
